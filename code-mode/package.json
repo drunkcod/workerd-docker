@@ -1,0 +1,37 @@
+{
+  "name": "code-mode",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "clean": "rm -rf dist",
+    "typecheck": "tsc -p tsconfig.json",
+    "build:types": "tsc -p tsconfig.types.json",
+    "build:worker": "node build.mjs",
+    "build": "npm run clean && npm run typecheck && npm run build:types && npm run build:worker",
+    "dev": "nodemon -I",
+    "test": "node --test scripts/bundle-types.test.mjs && node scripts/smoke.mjs",
+    "test:unit": "node --test scripts/bundle-types.test.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.13.17"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261108.1",
+    "esbuild": "^0.28.2",
+    "nodemon": "^3.1.14",
+    "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  },
+  "nodemonConfig": {
+    "watch": [
+      "dist"
+    ],
+    "ext": "js,capnp",
+    "delay": 300,
+    "exec": "node scripts/dev.mjs",
+    "signal": "SIGTERM"
+  }
+}

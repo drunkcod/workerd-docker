@@ -1,0 +1,15 @@
+{
+  // Emits ONLY the agent-facing declaration files (dist/internal/protocol.d.ts, dist/tools.d.ts); build.mjs joins them
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "stripInternal": true,
+    "removeComments": false,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [],
+  "files": ["src/internal/protocol.ts", "src/tools.ts"]
+}
