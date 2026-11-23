@@ -50,7 +50,7 @@ const call = async (path, { method = "GET", body, auth = GOOD, headers = {} } = 
   try { json = JSON.parse(text); } catch {}
   return { status: res.status, headers: res.headers, text, json };
 };
-const run = (source, o = {}) => call("/code", { method: "POST", body: source, ...o });
+const run = (code, o = {}) => call("/code", { method: "POST", body: code, ...o });
 
 let failed = 0;
 async function check(label, fn) {
@@ -110,8 +110,19 @@ await check("PUT /code -> 405 with Allow", async () => {
   eq(r.headers.get("allow"), "POST", "Allow");
 });
 await check("unknown route -> 404 JSON", async () => isError(await call("/nope"), 404));
-await check("body over 1 MiB -> 413", async () =>
-  isError(await run(`export function run(){return 1} //${"a".repeat(1024 * 1024)}`), 413));
+await check("GET /code/config publishes the limits (and needs a token)", async () => {
+  const r = await call("/code/config");
+  eq(r.status, 200);
+  eq(Number.isInteger(r.json.maxSubmissionBytes) && r.json.maxSubmissionBytes > 0, true, "maxSubmissionBytes");
+  eq(Number.isInteger(r.json.wallLimitMs) && r.json.wallLimitMs > 0, true, "wallLimitMs");
+  eq((await call("/code/config", { auth: null })).status, 401);
+});
+await check("body at the published limit runs; one byte over -> 413", async () => {
+  const { maxSubmissionBytes: max } = (await call("/code/config")).json;
+  const pad = (n) => "export function run(){return 1}//" + "a".repeat(n - "export function run(){return 1}//".length);
+  eq((await run(pad(max))).status, 200, "at the limit");
+  isError(await run(pad(max + 1)), 413);
+});
 
 console.log("running submissions");
 await check("returns a result", async () => {

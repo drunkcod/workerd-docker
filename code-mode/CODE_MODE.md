@@ -28,14 +28,17 @@ data you used to compute it.
 
 ## How to call it
 
-Every request to `/code`, `/code/types` and `/code/instructions` must carry
+Every request to `/code`, `/code/types`, `/code/instructions` and `/code/config` must carry
 `Authorization: Bearer <token>`. A missing or invalid token gets `401`.
 
 First fetch the exact tool signatures (they can change):
 
     GET /code/types
 
-Then POST the source of **one self-contained ES module** as the request body
+`GET /code/config` returns the service limits as JSON (`CodeModeConfig` in
+`/code/types`): `maxSubmissionBytes` and `wallLimitMs`.
+
+Then POST the code of **one self-contained ES module** as the request body
 (plain text, not JSON). It must export a function named `run` that receives
 `tools`:
 
@@ -72,12 +75,13 @@ Every response from `/code` has one of two JSON shapes (`CodeModeSuccess` and
   "line": 3, "column": 12}` (`line`/`column` are within the module you sent):
   - `400`: your code threw (including an error thrown by a tool), failed to
     parse, or the module does not export `run`. When your code threw, `stack`
-    has frames in `submission.js` with line numbers matching the source you
+    has frames in `submission.js` with line numbers matching the code you
     sent. Read the message, fix the code, resubmit.
   - `401`: missing or invalid bearer token.
   - `404`: no such route.
   - `405`: you used the wrong HTTP method (`POST` to run code).
-  - `413`: the module is larger than 1 MiB.
+  - `413`: the module is larger than `maxSubmissionBytes` (see `GET /code/config`).
+
   - `504`: the run exceeded the wall-clock limit.
   - `500`: the service itself is misconfigured. Not your code's fault.
 

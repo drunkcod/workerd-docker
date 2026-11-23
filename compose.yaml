@@ -1,0 +1,27 @@
+# Local stack: the code-mode worker plus the MCP front door.
+#
+#   export JWT_SECRET=$(openssl rand -hex 32)
+#   export FRONTDOOR_SECRET=$(openssl rand -hex 32)
+#   docker compose up --build
+#
+# Worker on :8080, front door (MCP at /mcp) on :3000. Mint a token with
+#   JWT_SECRET=$JWT_SECRET node code-mode/scripts/mint-token.mjs me 3600
+# The worker needs the drunkcod/workerd base image (see README).
+services:
+  worker:
+    build: ./code-mode
+    init: true
+    mem_limit: 128m
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+    ports: ["127.0.0.1:8080:8080"]
+
+  frontdoor:
+    build: ./frontdoor
+    init: true
+    depends_on: [worker]
+    environment:
+      WORKER_URL: http://worker:8080
+      FRONTDOOR_SECRET: ${FRONTDOOR_SECRET:?set FRONTDOOR_SECRET}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
+    ports: ["127.0.0.1:3000:3000"]

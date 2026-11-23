@@ -23,7 +23,7 @@ export type Json =
   | { [key: string]: Json };
 
 /**
- * A submission is the source text of ONE self-contained ES module that
+ * A submission is the code of ONE self-contained ES module that
  * exports a function named `run`:
  *
  *     export function run(tools) {
@@ -62,3 +62,14 @@ export interface CodeModeError {
 
 /** Every response body the /code endpoint can produce. */
 export type CodeModeResponse = CodeModeSuccess | CodeModeError;
+
+/**
+ * Body of `GET /code/config`: the service's limits, so callers need not hard-code
+ * them. (Needs the same bearer token as the rest of /code.)
+ */
+export interface CodeModeConfig {
+  /** Largest accepted submission, in bytes of the request body. Larger gets 413. */
+  maxSubmissionBytes: number;
+  /** A run that takes longer than this many milliseconds gets 504. */
+  wallLimitMs: number;
+}

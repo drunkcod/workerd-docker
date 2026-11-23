@@ -6,6 +6,7 @@ import toolInstructions from "../TOOLS.md?raw";
 import { requireJwt } from "./internal/auth";
 import type { AppEnv } from "./internal/env";
 import { entrypointFrom } from "./internal/entrypoint";
+import { LIMITS } from "./internal/limits";
 import { type CodeReply, fail, ok } from "./internal/reply";
 import {
   isLoadFailure,
@@ -21,9 +22,6 @@ import { Tools } from "./tools";
  * pulls in `cloudflare:workers`. Adding a tool in tools.ts is all it takes.
  */
 export class ToolsRpc extends entrypointFrom(Tools) {}
-
-/** Largest submission accepted. Memory is capped at 128 MB for the whole process. */
-const MAX_SUBMISSION_BYTES = 1024 * 1024;
 
 const instructions = `${frameworkInstructions.trimEnd()}\n\n${toolInstructions.trimEnd()}\n`;
 
@@ -44,6 +42,9 @@ app.get("/code/types", (c) =>
   c.body(agentTypes, 200, { "content-type": "text/plain; charset=utf-8" }),
 );
 
+// The limits this service enforces, for callers that need them (see limits.ts).
+app.get("/code/config", (c) => c.json(LIMITS));
+
 app.get("/code/instructions", (c) =>
   c.body(instructions, 200, { "content-type": "text/markdown; charset=utf-8" }),
 );
@@ -51,17 +52,17 @@ app.get("/code/instructions", (c) =>
 app.post(
   "/code",
   bodyLimit({
-    maxSize: MAX_SUBMISSION_BYTES,
+    maxSize: LIMITS.maxSubmissionBytes,
     onError: (c) =>
-      fail(c, 413, { error: `submission exceeds ${MAX_SUBMISSION_BYTES} bytes` }),
+      fail(c, 413, { error: `submission exceeds ${LIMITS.maxSubmissionBytes} bytes` }),
   }),
   async (c): Promise<CodeReply> => {
-    const source = await c.req.text();
+    const code = await c.req.text();
     const { exports } = c.executionCtx as unknown as ExecutionContext;
     // The caller's identity reaches `Tools` as `ctx.props` (see tools.ts).
     const tools = exports.ToolsRpc({ props: c.get("claims") });
     try {
-      const outcome = await runSubmission(c.env.LOADER, c.env.COMPAT_DATE, tools, source);
+      const outcome = await runSubmission(c.env.LOADER, c.env.COMPAT_DATE, tools, code);
       // Thrown by the submission or a tool:
       if ("error" in outcome) return fail(c, 400, outcome);
       return ok(c, outcome.result ?? null);
@@ -83,7 +84,7 @@ app.all("/code", (c) =>
     405,
     {
       error:
-        "POST the source of a module `export function run(tools) { ... }` as the request body " +
+        "POST the code of a module `export function run(tools) { ... }` as the request body " +
         "(tool types: GET /code/types, instructions: GET /code/instructions)",
     },
     { allow: "POST" },

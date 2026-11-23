@@ -12,6 +12,8 @@ set of tools, and whatever it returns comes back in the response.
 | `Dockerfile` | The base image: `debian:trixie-slim` builder, `distroless/base-debian13:nonroot` final. |
 | `build.sh` | Builds (and with `PUSH=1` publishes) the base image for a workerd release. |
 | `code-mode/` | The code-mode server: a ready-to-fork service built on the base. See [`code-mode/README.md`](code-mode/README.md). |
+| `frontdoor/` | A stateless MCP server in front of code-mode: OAuth-style token page, `get_instructions` / `get_types` / `exec` tools, request logging. See [`frontdoor/README.md`](frontdoor/README.md). |
+| `compose.yaml` | Runs the worker and the front door together. |
 
 ## 1. Build or pull the base image
 

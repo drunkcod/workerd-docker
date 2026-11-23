@@ -66,11 +66,13 @@ The service idles at roughly 25 to 50 MiB. Going over the limit gets the
 help (V8 aborts the process instead of throwing). Don't expect a graceful
 error.
 
-**Submission size.** Bodies over 1 MiB get `413` (`MAX_SUBMISSION_BYTES` in
-`src/app.ts`).
+**Limits.** The service's limits live in `src/internal/limits.ts` and are published
+at `GET /code/config` (same bearer token as the rest of `/code`), so other services
+read them instead of keeping copies: `{"maxSubmissionBytes": 1048576, "wallLimitMs": 290000}`.
+Bodies over `maxSubmissionBytes` get `413`.
 
-**Timeouts.** The worker enforces a 290 s wall-clock cap (`WALL_LIMIT_MS` in
-`src/internal/sandbox.ts`) and answers `504`. That sits just under Cloud Run's
+**Timeouts.** The worker enforces a 290 s wall-clock cap (`wallLimitMs` in
+`src/internal/limits.ts`) and answers `504`. That sits just under Cloud Run's
 300 s default request timeout. This only covers awaiting (slow tools, timers),
 not synchronous loops (see concurrency above). After a `504` the sandbox is not
 cancelled and keeps running in the background until it finishes.
@@ -130,7 +132,7 @@ image already sets it in its `CMD`.
 
 - Submissions run through `LOADER.load(...)`: a fresh isolate per request, no
   id, no caching, which suits one-off generated code. If agents start
-  resubmitting identical code often, `LOADER.get(id, ...)` keyed by a source
+  resubmitting identical code often, `LOADER.get(id, ...)` keyed by a code
   hash would reuse the loaded isolate.
 - The tools are mocks (`add`, `multiply`, `lookup`, `whoami`).
 

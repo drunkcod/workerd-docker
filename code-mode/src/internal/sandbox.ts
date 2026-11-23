@@ -1,14 +1,6 @@
 import sandboxMain from "./sandbox-main.js?raw";
+import { CPU_LIMIT_MS, LIMITS } from "./limits";
 import type { CodeModeError, Json } from "./protocol";
-
-// Caps for submitted code, sized for Cloud Run (default request timeout: 300 s).
-// Both stay slightly under that so we answer before the platform cuts us off.
-// WALL_LIMIT_MS is enforced (tested): it cuts off slow awaits with a 504.
-// CPU_LIMIT_MS is passed to the loader but local workerd does NOT enforce it:
-// a synchronous `while (true) {}` blocks the whole process (tested). Memory
-// has no per-sandbox knob either; cap it on the container (--memory=128m).
-const CPU_LIMIT_MS = 280_000;
-const WALL_LIMIT_MS = 290_000;
 
 /**
  * What src/internal/sandbox-main.js returns over RPC. This is the trust boundary: the
@@ -41,7 +33,7 @@ async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * Runs `source` (an ES module exporting `run(tools)`) in its own isolate with
+ * Runs `code` (an ES module exporting `run(tools)`) in its own isolate with
  * no network access and returns what the sandbox runner reports.
  *
  * Rejects with WallTimeout on timeout, or with the loader's error when the
@@ -52,7 +44,7 @@ export async function runSubmission(
   loader: WorkerLoader,
   compatibilityDate: string,
   tools: unknown,
-  source: string,
+  code: string,
 ): Promise<SandboxOutcome> {
   // Submissions are one-offs, so `load` (no id, no caching) rather than `get`.
   const worker = loader.load({
@@ -60,14 +52,14 @@ export async function runSubmission(
     mainModule: "main.js",
     modules: {
       "main.js": { js: sandboxMain },
-      "submission.js": { js: source },
+      "submission.js": { js: code },
     },
     env: { TOOLS: tools },
     globalOutbound: null, // no network access for submitted code
     limits: { cpuMs: CPU_LIMIT_MS },
   });
   const entry = worker.getEntrypoint() as unknown as SandboxEntry;
-  return withTimeout(entry.run(), WALL_LIMIT_MS);
+  return withTimeout(entry.run(), LIMITS.wallLimitMs);
 }
 
 /**

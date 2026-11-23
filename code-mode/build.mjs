@@ -75,7 +75,7 @@ await build({
   outfile: "dist/worker.js",
   bundle: true,
   format: "esm",
-  target: "esnext",
+  target: "es2025",
   minify: true,
   external: ["cloudflare:workers"],
   plugins: [raw, agentTypes],

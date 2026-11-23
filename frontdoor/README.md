@@ -1,0 +1,146 @@
+# frontdoor
+
+A stateless MCP server (Node.js 26, [Hono](https://hono.dev), the official
+[MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) v2,
+`@modelcontextprotocol/server`) that sits in front of a code-mode worker. It adds two things the worker does not have:
+a way for MCP clients to authenticate, and an MCP face for the worker's endpoints.
+
+```
+MCP client ──► frontdoor ──► code-mode worker
+ (bearer)      /mcp            /code, /code/types, /code/instructions
+               /authorize      (validates the bearer; the front door never does)
+```
+
+## What it exposes
+
+| MCP tool | Worker endpoint |
+|---|---|
+| `get_instructions` | `GET /code/instructions` |
+| `get_types` | `GET /code/types` |
+| `exec` `{ code }` | `POST /code` (the code as the body) |
+
+The caller's bearer token is passed to the worker on every call. The worker is the
+only thing that validates it. A worker `401` becomes an HTTP `401` on `/mcp`, so the
+client re-authenticates; other worker errors (including a `400` from the submitted
+code) come back as MCP tool errors (`isError`) carrying the worker's JSON body.
+
+**Limits come from the worker.** The front door keeps no payload limit of its own: it
+reads `GET /code/config` (`maxSubmissionBytes`, `wallLimitMs`) and caches it for 60 s.
+`exec` refuses a module over `maxSubmissionBytes` with a tool error instead of
+sending it, and the largest `/mcp` request body it reads is derived from the same
+number (worst-case JSON escaping, 6x, plus 64 KiB for the envelope). If the worker's
+limits cannot be fetched, it reuses the last ones it saw, or else reads up to an 8 MiB
+fallback and lets the worker decide.
+
+The service is **stateless**: no sessions, no store. `/mcp` takes `POST` only (`GET`
+and `DELETE` answer `405`), and each request builds its own server instance.
+
+It speaks MCP **2026-07-28** (no handshake; the protocol version rides in each request)
+and, through the SDK's default `legacy: 'stateless'` mode, 2025-era clients too, which
+get a single SSE event per reply. `subscriptions/listen` is refused (`400`), since a
+stateless server has nothing to push. Replies are buffered before they are sent so a
+token the worker rejects can still become an HTTP `401`.
+
+## Authentication
+
+Two ways in, both ending in the same bearer token:
+
+1. **Static header.** Send `Authorization: Bearer <token>` with every request.
+   Mint the token as for the worker (`code-mode/scripts/mint-token.mjs`).
+2. **OAuth, with a paste-your-token page.** Clients that follow the MCP
+   authorization spec need only the `/mcp` URL: a missing token returns `401` with
+   a `WWW-Authenticate` pointing at `/.well-known/oauth-protected-resource/mcp`,
+   the client registers itself (`POST /register`) and opens `/authorize`. That page
+   asks you to paste a minted token, checks it against the worker, and sends the
+   client a one-minute authorization code. The client exchanges it at `/token`
+   (PKCE `S256` required) and receives **the same minted token** as its access
+   token. No refresh tokens: when the token expires the client sends you back to
+   the page.
+
+Statelessness comes from sealing: client ids, authorization codes and the form's
+context are AES-256-GCM sealed strings (key derived from `FRONTDOOR_SECRET`), so any
+instance can open what another issued.
+
+What to know about that design:
+
+- **The page is a phishing target.** Registration is open and the client name is
+  self-declared, so anyone can send you a link to `/authorize`. The page therefore
+  shows where you will be redirected and tells you to continue only if you started
+  the connection. Keep tokens short-lived (the worker caps them at 24 h).
+- **Codes are single-purpose, not single-use.** Without a store a code cannot be
+  marked used; it is valid for 60 s and useless without the client's PKCE verifier.
+- **No rate limiting.** Put it behind a platform that provides it.
+- **Serve it over HTTPS** and set `PUBLIC_URL`; the token travels in the page form.
+
+## Logging
+
+One JSON object per line on stdout, written by [pino](https://getpino.io): `level` (a label),
+ISO `time`, `event` (also repeated as `msg`) and the event's fields. Problems log at `warn`
+(`worker_unauthorized`, `code_rejected`, refused OAuth steps) or `error` (`worker_error`,
+`mcp_error`, `error`); everything else is `info`. `token`, `authorization` and `code` fields
+are redacted if one is ever passed by mistake. Events:
+
+| Event | When | Notable fields |
+|---|---|---|
+| `code_request` | an `exec` call arrives | `requestId`, `sub`, `ip`, `ua`, `bytes`, `sha256`, `code`, `truncated` |
+| `code_response` | the worker answered | `requestId`, `status`, `ok`, `ms`, `bytes` |
+| `code_rejected` | `exec` was refused for size, so it never reached the worker | `requestId`, `sub`, `bytes`, `maxSubmissionBytes` |
+| `mcp_request` | every `/mcp` POST | `sub`, `ip`, `methods`, `tools` |
+| `oauth_register`, `oauth_authorize`, `oauth_token` | the auth flow | `outcome`, `sub`, `client_name` |
+| `worker_unauthorized`, `worker_error` | the worker rejected the token or was unreachable | `what`, `sub` |
+
+`code_request` is logged *before* the call is forwarded, so rejected and failed
+submissions are recorded too; pair it with `code_response` by `requestId`.
+`LOG_CODE_MAX_CHARS` caps how much code is logged (default 16384; `0` logs size and
+hash only). `sub` comes from the token **without verifying it**; the worker's verdict
+is in `code_response.status`. Bearer tokens and authorization codes are never logged.
+Code can contain sensitive data: treat the logs accordingly.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `WORKER_URL` | `http://localhost:8080` | Base URL of the code-mode worker. |
+| `PUBLIC_URL` | derived from the request | This service's public base URL (OAuth issuer). **Set it in production.** |
+| `FRONTDOOR_SECRET` | random per start | Seals codes and client ids. **Set it** (16+ chars, shared by all instances) or registrations die with each restart. |
+| `PORT` | `3000` | |
+| `LOG_CODE_MAX_CHARS` | `16384` | See Logging. |
+| `LOG_LEVEL` | `info` | pino level: `trace` … `error`, or `silent`. |
+| `WORKER_TIMEOUT_MS` | `300000` | Abort a worker call after this long. |
+| `TRUST_PROXY` | off | `1` takes the logged client IP from `X-Forwarded-For`. Only behind a proxy you control. |
+
+## Running
+
+```sh
+npm install
+npm run dev        # node --watch, TypeScript run directly (Node 26)
+npm test           # unit tests against an in-process mock worker
+npm run build      # typecheck + bundle to dist/server.js
+npm start
+```
+
+With both services in Docker, from the repo root (see `compose.yaml`):
+
+```sh
+export JWT_SECRET=$(openssl rand -hex 32) FRONTDOOR_SECRET=$(openssl rand -hex 32)
+docker compose up --build
+TOKEN=$(JWT_SECRET=$JWT_SECRET node code-mode/scripts/mint-token.mjs me 3600)
+claude mcp add --transport http code-mode http://localhost:3000/mcp \
+  --header "Authorization: Bearer $TOKEN"        # or omit the header to use the OAuth page
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/app.ts` | Routes and CORS. |
+| `src/mcp.ts` | The MCP endpoint: tool registration (names, descriptions, schemas), body cap, auth and limits checks. |
+| `src/handlers.ts` | What the tools do: `get_instructions`, `get_types`, `exec` (code logging, limit check, worker calls). |
+| `src/oauth.ts`, `src/pages.ts` | Discovery, registration, the authorize page, the token endpoint. |
+| `src/seal.ts` | Sealed (encrypted, expiring) values that make it stateless. |
+| `src/worker.ts`, `src/limits.ts` | Client for the worker, and the cached read of its limits. |
+| `src/log.ts`, `src/config.ts`, `src/server.ts` | Logging, environment, entry point. |
+| `test/` | Tests; `helpers.ts` has the mock worker. |
+
+It does not depend on the worker's tools: forks that replace `code-mode/src/tools.ts`
+need no change here.
