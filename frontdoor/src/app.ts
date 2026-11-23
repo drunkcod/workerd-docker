@@ -10,7 +10,14 @@ import { oauthRoutes } from "./oauth.ts";
 import { indexPage } from "./pages.ts";
 import { Worker } from "./worker.ts";
 
-export function createApp(config: Config, deps: { log?: Logger; worker?: Worker } = {}): Hono {
+export interface AppDeps {
+  log?: Logger;
+  worker?: Worker;
+  /** Whether a worker can take requests right now; /healthz answers 503 while it says no. */
+  ready?: () => boolean;
+}
+
+export function createApp(config: Config, deps: AppDeps = {}): Hono {
   const log = deps.log ?? stdoutLogger;
   const worker = deps.worker ?? new Worker(config);
   const limits = new LimitsCache(worker, config.now);
@@ -41,7 +48,7 @@ export function createApp(config: Config, deps: { log?: Logger; worker?: Worker 
   });
   for (const path of ["/mcp", "/token", "/register", "/.well-known/*"]) app.use(path, corsAll);
 
-  app.get("/healthz", (c) => c.text("ok."));
+  app.get("/healthz", (c) => (deps.ready && !deps.ready() ? c.text("no worker available", 503) : c.text("ok.")));
   app.get("/", (c) => c.html(indexPage({ mcpUrl: `${publicUrl(c)}/mcp` })));
 
   app.route("/", oauthRoutes({ config, worker, log, publicUrl }));

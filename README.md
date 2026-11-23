@@ -13,7 +13,8 @@ set of tools, and whatever it returns comes back in the response.
 | `build.sh` | Builds (and with `PUSH=1` publishes) the base image for a workerd release. |
 | `code-mode/` | The code-mode server: a ready-to-fork service built on the base. See [`code-mode/README.md`](code-mode/README.md). |
 | `frontdoor/` | A stateless MCP server in front of code-mode: OAuth-style token page, `get_instructions` / `get_types` / `exec` tools, request logging. See [`frontdoor/README.md`](frontdoor/README.md). |
-| `compose.yaml` | Runs the worker and the front door together. |
+| `combined/` | One image with both: the front door supervises N workerd children in-process. See "Combined image" in [`frontdoor/README.md`](frontdoor/README.md#combined-image). |
+| `compose.yaml` | Runs the worker and the front door together (as two containers, or as one with `--profile combined`). |
 
 ## 1. Build or pull the base image
 

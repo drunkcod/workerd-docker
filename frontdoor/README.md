@@ -115,7 +115,7 @@ Code can contain sensitive data: treat the logs accordingly.
 npm install
 npm run dev        # node --watch, TypeScript run directly (Node 26)
 npm test           # unit tests against an in-process mock worker
-npm run build      # typecheck + bundle to dist/server.js
+npm run build      # typecheck + bundle to dist/server.js and dist/combined.js
 npm start
 ```
 
@@ -129,6 +129,66 @@ claude mcp add --transport http code-mode http://localhost:3000/mcp \
   --header "Authorization: Bearer $TOKEN"        # or omit the header to use the OAuth page
 ```
 
+## Combined image
+
+`combined/Dockerfile` (build context: the repo root) puts the front door and the worker in
+**one container**. The front door is PID 1 (`dist/combined.js`) and starts `WORKERS` workerd
+children itself, so the whole path is `MCP client → this process → loopback → workerd`, with no
+network hop between containers. Scale up with `WORKERS`, out with more containers (the front door
+is stateless, so replicas only need the same `FRONTDOOR_SECRET`).
+
+```sh
+docker build -f combined/Dockerfile -t drunkcod/code-mode-combined:latest .
+docker run --rm --init --memory=640m -e JWT_SECRET -e FRONTDOOR_SECRET -e WORKERS=4 -p 3000:3000 \
+  drunkcod/code-mode-combined:latest
+# or: docker compose --profile combined up --build combined     (MCP on :3001)
+```
+
+How it works:
+
+- **Ports and readiness.** Each child runs `workerd serve --experimental --socket-addr=http=127.0.0.1:0
+  --control-fd=3 worker.capnp`. The OS picks a free loopback port and workerd reports it as one JSON
+  line on fd 3 (`{"event":"listen","socket":"http","port":N}`). That line is the readiness signal: a
+  child takes traffic only after it, and nothing is exposed outside the container.
+- **Routing.** A call goes to the child with the fewest requests in flight, and waits in a queue
+  (counted against `WORKER_TIMEOUT_MS`) when all are at `WORKER_CONCURRENCY`. The default of 1 is
+  code-mode's own rule: submitted code shares workerd's thread, so a busy loop only hurts its own request.
+- **Failures.** A child that dies is restarted with backoff (250 ms doubling to 10 s; a child that
+  stays up 10 s starts over). A child that does not answer within `WORKER_TIMEOUT_MS` is killed and
+  replaced, since it is probably stuck in a loop. A refused connection (the child died between
+  being picked and being called) is retried on another child; **nothing else is**, because
+  submitted code must not run twice. If a child fails to become ready five times in a row (bad
+  config, missing binary) the process exits non-zero instead of looping silently.
+- **Health.** `/healthz` answers `503` while no child is ready.
+- **Shutdown.** On SIGTERM the front door stops accepting, waits up to `SHUTDOWN_TIMEOUT_MS` for
+  in-flight calls, then SIGTERMs the children (SIGKILL after 2 s).
+- **Logs.** The children's stdout/stderr become `workerd_log` events (with the child's index);
+  `workerd_start`, `workerd_ready`, `workerd_exit` and `workerd_recycle` track their life.
+
+**What workerd can see.** Children get a minimal environment, not the parent's: only `JWT_SECRET`,
+`SSL_CERT_FILE` and `SSL_CERT_DIR`, plus names listed in `WORKERD_ENV` (for bindings your tools
+read with `fromEnvironment`). `FRONTDOOR_SECRET` is not among them. This is **less isolation than two
+containers**, though: the processes share a uid, so a workerd that is compromised could still read
+the front door's environment from `/proc/1/environ`. If that matters, keep the two-container setup
+(secrets in separate containers) or run the children as another uid.
+
+**Memory.** Budget about 128 MiB per worker (see the code-mode README: going over OOM-kills the
+whole container, not one child) plus the front door's own ~60 MiB: `--memory=640m` for 4 workers.
+
+| Variable | Default | |
+|---|---|---|
+| `WORKERS` | one per CPU | Number of workerd children. |
+| `WORKER_CONCURRENCY` | `1` | Requests in flight per child. |
+| `WORKERD_ENV` | none | Comma-separated extra variable names to pass to workerd. |
+| `WORKERD_BIN` | `/workerd` | The workerd binary. |
+| `WORKERD_CONFIG` | `/worker/worker.capnp` | Its config; also the children's working directory. |
+| `WORKERD_SOCKET` | `http` | Name of the listening socket in that config. |
+| `SHUTDOWN_TIMEOUT_MS` | `10000` | How long to drain in-flight calls on SIGTERM. |
+
+`WORKER_URL` is ignored in this mode; everything else in Configuration applies. To run it
+without Docker, point `WORKERD_BIN` and `WORKERD_CONFIG` at a local workerd (the npm `workerd`
+package works) and run `node dist/combined.js`.
+
 ## Layout
 
 | Path | What |
@@ -138,9 +198,10 @@ claude mcp add --transport http code-mode http://localhost:3000/mcp \
 | `src/handlers.ts` | What the tools do: `get_instructions`, `get_types`, `exec` (code logging, limit check, worker calls). |
 | `src/oauth.ts`, `src/pages.ts` | Discovery, registration, the authorize page, the token endpoint. |
 | `src/seal.ts` | Sealed (encrypted, expiring) values that make it stateless. |
-| `src/worker.ts`, `src/limits.ts` | Client for the worker, and the cached read of its limits. |
-| `src/log.ts`, `src/config.ts`, `src/server.ts` | Logging, environment, entry point. |
-| `test/` | Tests; `helpers.ts` has the mock worker. |
+| `src/worker.ts`, `src/limits.ts` | Client for the worker (over a fixed URL or a pool), and the cached read of its limits. |
+| `src/pool.ts`, `src/supervisor-config.ts`, `src/combined.ts` | The combined image: the workerd child pool, its environment settings, and the entry point. |
+| `src/log.ts`, `src/config.ts`, `src/server.ts` | Logging, environment, entry point of the front door alone. |
+| `test/` | Tests; `helpers.ts` has the mock worker, `fake-workerd.mjs` stands in for workerd in the pool tests. |
 
 It does not depend on the worker's tools: forks that replace `code-mode/src/tools.ts`
 need no change here.

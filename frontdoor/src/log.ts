@@ -8,7 +8,7 @@ export type Logger = (event: string, fields?: Record<string, unknown>) => void;
 
 /** Events that are not plain information. Everything else logs at info. */
 const ERROR_EVENTS = new Set(["error", "mcp_error", "worker_error"]);
-const WARN_EVENTS = new Set(["worker_unauthorized", "code_rejected"]);
+const WARN_EVENTS = new Set(["worker_unauthorized", "code_rejected", "workerd_exit", "workerd_recycle"]);
 
 /** The level an event is logged at, so `LOG_LEVEL=warn` keeps just the problems. */
 function levelOf(event: string, fields: Record<string, unknown>): "error" | "warn" | "info" {

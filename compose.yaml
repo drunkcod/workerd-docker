@@ -6,7 +6,8 @@
 #
 # Worker on :8080, front door (MCP at /mcp) on :3000. Mint a token with
 #   JWT_SECRET=$JWT_SECRET node code-mode/scripts/mint-token.mjs me 3600
-# The worker needs the drunkcod/workerd base image (see README).
+# The worker needs the drunkcod/workerd base image (see README). The `combined`
+# service (profile, off by default) runs both in one container.
 services:
   worker:
     build: ./code-mode
@@ -25,3 +26,20 @@ services:
       FRONTDOOR_SECRET: ${FRONTDOOR_SECRET:?set FRONTDOOR_SECRET}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
     ports: ["127.0.0.1:3000:3000"]
+
+  # The same two things in ONE container: the front door supervises WORKERS workerd
+  # children. Opt in with `docker compose --profile combined up --build combined`; MCP on :3001.
+  combined:
+    profiles: [combined]
+    build:
+      context: .
+      dockerfile: combined/Dockerfile
+    init: true
+    # Budget about 128m per worker (code-mode README) plus the front door.
+    mem_limit: 640m
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      FRONTDOOR_SECRET: ${FRONTDOOR_SECRET:?set FRONTDOOR_SECRET}
+      PUBLIC_URL: ${PUBLIC_URL_COMBINED:-http://localhost:3001}
+      WORKERS: ${WORKERS:-4}
+    ports: ["127.0.0.1:3001:3000"]

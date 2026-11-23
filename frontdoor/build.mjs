@@ -1,10 +1,11 @@
-// Bundles src/server.ts and its dependencies into the single file dist/server.js,
-// so the runtime image needs no node_modules.
+// Bundles each entry point and its dependencies into one file, so the runtime image needs no
+// node_modules: dist/server.js (the front door alone) and dist/combined.js (the front door that
+// also supervises workerd children).
 import { build } from "esbuild";
 
 await build({
-  entryPoints: ["src/server.ts"],
-  outfile: "dist/server.js",
+  entryPoints: ["src/server.ts", "src/combined.ts"],
+  outdir: "dist",
   bundle: true,
   platform: "node",
   format: "esm",
