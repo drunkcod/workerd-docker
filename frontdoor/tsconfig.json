@@ -6,6 +6,7 @@
     "moduleResolution": "bundler",
     "types": ["node"],
     "strict": true,
+    "exactOptionalPropertyTypes": true,
     "noEmit": true,
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,

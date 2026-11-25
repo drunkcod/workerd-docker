@@ -7,7 +7,7 @@ import type { WorkerLimits } from "./limits.ts";
 import { type Logger, unverifiedSub } from "./log.ts";
 import type { Worker, WorkerReply } from "./worker.ts";
 
-export interface CallerInfo { ip?: string; userAgent?: string }
+export interface CallerInfo { ip: string | undefined; userAgent: string | undefined }
 
 /**
  * What one request hands the handlers. `state.authFailed` is set when the worker

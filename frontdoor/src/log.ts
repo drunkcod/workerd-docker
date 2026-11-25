@@ -21,7 +21,7 @@ function levelOf(event: string, fields: Record<string, unknown>): "error" | "war
 
 export interface LoggerOptions {
   /** pino level: trace, debug, info, warn, error, fatal or silent. Default info. */
-  level?: string;
+  level?: string | undefined;
   /** Where lines go. Default stdout. */
   stream?: DestinationStream;
 }

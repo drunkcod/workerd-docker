@@ -8,18 +8,18 @@ import { type Logger, stdoutLogger } from "./log.ts";
 import { createMcpEndpoint } from "./mcp.ts";
 import { oauthRoutes } from "./oauth.ts";
 import { indexPage } from "./pages.ts";
-import { Worker } from "./worker.ts";
+import type { Worker } from "./worker.ts";
 
 export interface AppDeps {
+  worker: Worker;
   log?: Logger;
-  worker?: Worker;
   /** Whether a worker can take requests right now; /healthz answers 503 while it says no. */
   ready?: () => boolean;
 }
 
-export function createApp(config: Config, deps: AppDeps = {}): Hono {
+export function createApp(config: Config, deps: AppDeps): Hono {
   const log = deps.log ?? stdoutLogger;
-  const worker = deps.worker ?? new Worker(config);
+  const { worker } = deps;
   const limits = new LimitsCache(worker, config.now);
   const handleMcp = createMcpEndpoint({ config, worker, limits, log });
   const app = new Hono();

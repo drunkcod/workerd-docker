@@ -106,7 +106,8 @@ Code can contain sensitive data: treat the logs accordingly.
 | `PORT` | `3000` | |
 | `LOG_CODE_MAX_CHARS` | `16384` | See Logging. |
 | `LOG_LEVEL` | `info` | pino level: `trace` … `error`, or `silent`. |
-| `WORKER_TIMEOUT_MS` | `300000` | Abort a worker call after this long. |
+| `WORKER_TIMEOUT_MS` | `300000` | Abort a worker call after this long, including any wait for a free worker. |
+| `SHUTDOWN_TIMEOUT_MS` | `10000` | On SIGTERM, how long in-flight calls may finish before the process exits. |
 | `TRUST_PROXY` | off | `1` takes the logged client IP from `X-Forwarded-For`. Only behind a proxy you control. |
 
 ## Running
@@ -164,7 +165,8 @@ How it works:
   being picked and being called) is retried on another child; **nothing else is**, because
   submitted code must not run twice. If a child fails to become ready five times in a row (bad
   config, missing binary) the process exits non-zero instead of looping silently.
-- **Health.** `/healthz` answers `503` while no child is ready.
+- **Health.** The front door listens at once; `/healthz` answers `503` while no child is ready,
+  and calls that arrive before then wait for one (within `WORKER_TIMEOUT_MS`).
 - **Shutdown.** On SIGTERM the front door stops accepting, waits up to `SHUTDOWN_TIMEOUT_MS` for
   in-flight calls, then SIGTERMs the children (SIGKILL after 2 s).
 - **Logs.** The children's stdout/stderr become `workerd_log` events (with the child's index);
@@ -189,7 +191,6 @@ whole container, not one child) plus the front door's own ~60 MiB: `--memory=640
 | `WORKERD_CONFIG` | `/worker/worker.capnp` | Its config; also the children's working directory. |
 | `WORKERD_SOCKET` | `http` | Name of the listening socket in that config. |
 | `WORKERD_TRANSPORT` | `unix-abstract` on Linux, else `tcp` | How the front door reaches the children. |
-| `SHUTDOWN_TIMEOUT_MS` | `10000` | How long to drain in-flight calls on SIGTERM. |
 
 `WORKER_URL` is ignored in this mode; everything else in Configuration applies. To run it
 without Docker, point `WORKERD_BIN` and `WORKERD_CONFIG` at a local workerd (the npm `workerd`
@@ -205,8 +206,8 @@ package works) and run `node dist/combined.js`.
 | `src/oauth.ts`, `src/pages.ts` | Discovery, registration, the authorize page, the token endpoint. |
 | `src/seal.ts` | Sealed (encrypted, expiring) values that make it stateless. |
 | `src/worker.ts`, `src/limits.ts` | Client for the worker (over a fixed URL or a pool), and the cached read of its limits. |
-| `src/pool.ts`, `src/supervisor-config.ts`, `src/combined.ts` | The combined image: the workerd child pool, its environment settings, and the entry point. |
-| `src/log.ts`, `src/config.ts`, `src/server.ts` | Logging, environment, entry point of the front door alone. |
+| `src/pool.ts`, `src/pool-config.ts`, `src/combined.ts` | The combined image: the workerd child pool, its settings from the environment, and the entry point. |
+| `src/log.ts`, `src/config.ts`, `src/serve.ts`, `src/server.ts` | Logging, environment, serving and shutdown, entry point of the front door alone. |
 | `test/` | Tests; `helpers.ts` has the mock worker, `fake-workerd.mjs` stands in for workerd in the pool tests. |
 
 It does not depend on the worker's tools: forks that replace `code-mode/src/tools.ts`

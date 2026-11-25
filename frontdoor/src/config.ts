@@ -1,8 +1,6 @@
 import { randomBytes } from "node:crypto";
 
 export interface Config {
-  /** Base URL of the code-mode worker, without a trailing slash. */
-  workerUrl: string;
   /**
    * Public base URL of this service (the OAuth issuer). When unset it is
    * derived from each request, which is fine for local use but should be set
@@ -21,12 +19,14 @@ export interface Config {
   now: () => number;
 }
 
-const int = (v: string | undefined, d: number, name: string): number => {
-  if (v === undefined || v === "") return d;
+/** The integer in `env[name]`, which must be at least `min`; `fallback` when unset or empty. */
+export function intFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number, min = 0): number {
+  const v = env[name];
+  if (v === undefined || v === "") return fallback;
   const n = Number(v);
-  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer`);
+  if (!Number.isInteger(n) || n < min) throw new Error(`${name} must be an integer of at least ${min}`);
   return n;
-};
+}
 
 /** Reads the configuration from the environment. */
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
@@ -45,11 +45,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error("FRONTDOOR_SECRET must be at least 16 characters");
   }
   return {
-    workerUrl: (env.WORKER_URL ?? "http://localhost:8080").replace(/\/+$/, ""),
-    publicUrl: env.PUBLIC_URL?.replace(/\/+$/, "") || undefined,
+    ...(env.PUBLIC_URL && { publicUrl: env.PUBLIC_URL.replace(/\/+$/, "") }),
     secret,
-    logCodeMaxChars: int(env.LOG_CODE_MAX_CHARS, 16384, "LOG_CODE_MAX_CHARS"),
-    workerTimeoutMs: int(env.WORKER_TIMEOUT_MS, 300_000, "WORKER_TIMEOUT_MS"),
+    logCodeMaxChars: intFromEnv(env, "LOG_CODE_MAX_CHARS", 16384),
+    workerTimeoutMs: intFromEnv(env, "WORKER_TIMEOUT_MS", 300_000),
     trustProxy: env.TRUST_PROXY === "1",
     now: Date.now,
   };

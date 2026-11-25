@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { StaticBackend, Worker } from "../src/worker.ts";
 
 export const WORKER_SECRET = "worker-secret";
 
@@ -86,12 +87,12 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function harness(over: Partial<Config> = {}): Promise<Harness> {
+/** The app over a mock worker; `workerUrl` points it somewhere else instead. */
+export async function harness({ workerUrl, ...over }: Partial<Config> & { workerUrl?: string } = {}): Promise<Harness> {
   const worker = await startMockWorker();
   const logs: Harness["logs"] = [];
   const clock = { now: Date.now() };
   const config: Config = {
-    workerUrl: worker.url,
     publicUrl: "https://front.example",
     secret: "frontdoor-test-secret-0123456789",
     logCodeMaxChars: 16384,
@@ -100,7 +101,10 @@ export async function harness(over: Partial<Config> = {}): Promise<Harness> {
     now: () => clock.now,
     ...over,
   };
-  const app = createApp(config, { log: (event, fields) => logs.push({ event, ...fields }) });
+  const app = createApp(config, {
+    worker: new Worker(new StaticBackend(workerUrl ?? worker.url), config.workerTimeoutMs),
+    log: (event, fields) => logs.push({ event, ...fields }),
+  });
   return {
     worker, logs, config, clock,
     fetch: (path, init) => Promise.resolve(app.fetch(new Request(`https://front.example${path}`, init))),
