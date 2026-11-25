@@ -3,11 +3,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { after, describe, test } from "node:test";
+import { fetch } from "undici";
 import { createApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { WorkerPool, type PoolOptions } from "../src/pool.ts";
+import { type PoolOptions, type Transport, WorkerPool } from "../src/pool.ts";
 import { supervisorFromEnv, workerdEnv } from "../src/supervisor-config.ts";
-import { type Backend, StaticBackend, Worker } from "../src/worker.ts";
+import { type Backend, type Lease, StaticBackend, Worker } from "../src/worker.ts";
 
 const FAKE = fileURLToPath(new URL("./fake-workerd.mjs", import.meta.url));
 
@@ -16,7 +17,7 @@ after(async () => { await Promise.all(pools.map((p) => p.stop(500))); });
 
 const logs: { event: string; [k: string]: unknown }[] = [];
 
-function makePool(over: Partial<PoolOptions> = {}): WorkerPool {
+function makePoolWith(over: Partial<PoolOptions> = {}): WorkerPool {
   const pool = new WorkerPool({
     workers: 2,
     concurrency: 1,
@@ -32,7 +33,19 @@ function makePool(over: Partial<PoolOptions> = {}): WorkerPool {
   return pool;
 }
 
-const get = async (url: string, path: string) => (await fetch(`${url}${path}`)).text();
+const get = async (lease: Lease, path: string) => (await fetch(`${lease.url}${path}`, { dispatcher: lease.dispatcher })).text();
+// Abstract unix sockets exist only on Linux; elsewhere only TCP is tested.
+const TRANSPORTS: Transport[] = process.platform === "linux" ? ["tcp", "unix-abstract"] : ["tcp"];
+const urlShape: Record<Transport, RegExp> = { "tcp": /^http:\/\/127\.0\.0\.1:\d+$/, "unix-abstract": /^http:\/\/workerd-\d+-[0-9a-f]{8}-\d+-\d+$/ };
+const config = (over: Partial<Config> = {}): Config => ({
+  workerUrl: "http://unused",
+  secret: "x".repeat(32),
+  logCodeMaxChars: 0,
+  workerTimeoutMs: 2000,
+  trustProxy: false,
+  now: Date.now,
+  ...over,
+});
 const until = async (cond: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -41,15 +54,18 @@ const until = async (cond: () => boolean, ms = 5000) => {
   }
 };
 
-describe("WorkerPool", () => {
-  test("starts the children on OS-chosen ports learned from the control fd", async () => {
+for (const transport of TRANSPORTS) describe(`WorkerPool over ${transport}`, () => {
+  const makePool = (over: Partial<PoolOptions> = {}) => makePoolWith({ transport, ...over });
+
+  test("starts the children, each on its own address, ready once the control fd says so", async () => {
     const pool = makePool({ workers: 3 });
     await pool.start();
     await until(() => pool.ready === 3);
     const leases = await Promise.all([pool.acquire(), pool.acquire(), pool.acquire()]);
     const urls = new Set(leases.map((l) => l.url));
     assert.equal(urls.size, 3, "each child has its own port");
-    for (const l of leases) assert.match(l.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    for (const l of leases) assert.match(l.url, urlShape[transport]);
+    for (const l of leases) assert.equal(await get(l, "/"), "ok");
     for (const l of leases) l.release();
   });
 
@@ -57,8 +73,9 @@ describe("WorkerPool", () => {
     const pool = makePool({ workers: 1, args: [FAKE, "serve", "--experimental", "worker.capnp"], socket: "web", cwd: "/" });
     await pool.start();
     const lease = await pool.acquire();
-    const seen = JSON.parse(await get(lease.url, "/env"));
-    assert.deepEqual(seen.argv, ["serve", "--experimental", "worker.capnp", "--socket-addr=web=127.0.0.1:0", "--control-fd=3"]);
+    const seen = JSON.parse(await get(lease, "/env"));
+    const address = transport === "tcp" ? "127.0.0.1:0" : `unix-abstract:${new URL(lease.url).hostname}`;
+    assert.deepEqual(seen.argv, ["serve", "--experimental", "worker.capnp", `--socket-addr=web=${address}`, "--control-fd=3"]);
     assert.equal(seen.cwd, "/");
     lease.release();
   });
@@ -67,7 +84,7 @@ describe("WorkerPool", () => {
     const pool = makePool({ workers: 1, env: { JWT_SECRET: "s" } });
     await pool.start();
     const lease = await pool.acquire();
-    const { env } = JSON.parse(await get(lease.url, "/env")) as { env: string[] };
+    const { env } = JSON.parse(await get(lease, "/env")) as { env: string[] };
     // macOS adds __CF_USER_TEXT_ENCODING to every process it execs; it is not ours.
     assert.deepEqual(env.filter((k) => !k.startsWith("__CF")), ["JWT_SECRET"]);
     lease.release();
@@ -111,19 +128,19 @@ describe("WorkerPool", () => {
     (await pool.acquire()).release(); // the abandoned waiter did not eat the slot
   });
 
-  test("restarts a child that dies, on a new port", async () => {
+  test("restarts a child that dies, on a new address", async () => {
     const pool = makePool({ workers: 1 });
     await pool.start();
     const lease = await pool.acquire();
     const before = lease.url;
-    await fetch(`${before}/die`).catch(() => {});
+    await get(lease, "/die").catch(() => {});
     lease.release();
     // Until the exit is noticed the pool still believes in the old child; callers that land on it
     // get a refused connection, which Worker retries. Here, wait for the exit to register.
     await until(() => pool.ready === 0);
     const next = await pool.acquire(AbortSignal.timeout(5000));
     assert.notEqual(next.url, before);
-    assert.equal(await get(next.url, "/"), "ok");
+    assert.equal(await get(next, "/"), "ok");
     next.release();
     assert.ok(logs.some((l) => l.event === "workerd_exit"));
   });
@@ -132,11 +149,11 @@ describe("WorkerPool", () => {
     const pool = makePool({ workers: 1 });
     await pool.start();
     const lease = await pool.acquire();
-    const pid = await get(lease.url, "/pid");
+    const pid = await get(lease, "/pid");
     assert.equal(lease.broken("timeout"), false, "a timeout is not retried");
     lease.release();
     const next = await pool.acquire(AbortSignal.timeout(5000));
-    assert.notEqual(await get(next.url, "/pid"), pid, "a fresh process");
+    assert.notEqual(await get(next, "/pid"), pid, "a fresh process");
     next.release();
   });
 
@@ -175,23 +192,33 @@ describe("WorkerPool", () => {
     await pool.start();
     await until(() => pool.ready === 2);
     const lease = await pool.acquire();
-    const url = lease.url;
     await pool.stop();
     await assert.rejects(pool.acquire(), /shutting down/);
-    await assert.rejects(fetch(`${url}/`), TypeError);
+    await assert.rejects(get(lease, "/"), TypeError);
+  });
+
+  test("a call that lands on a child that just died is refused, and retried on a live one", async () => {
+    const pool = makePool({ workers: 2 });
+    await pool.start();
+    await until(() => pool.ready === 2);
+    const stale = await pool.acquire();
+    await get(stale, "/die").catch(() => {});
+    await until(() => pool.ready === 1);
+    const reports: string[] = [];
+    let first = true;
+    const backend: Backend = {
+      acquire: async (signal) => {
+        if (!first) return pool.acquire(signal);
+        first = false;
+        return { url: stale.url, dispatcher: stale.dispatcher, release: () => stale.release(), broken: (r) => { reports.push(r); return stale.broken(r); } };
+      },
+    };
+    assert.deepEqual(await new Worker(config(), backend).types("t"), { status: 200, body: "ok" });
+    assert.deepEqual(reports, ["refused"]);
   });
 });
 
 describe("Worker over a backend", () => {
-  const config = (over: Partial<Config> = {}): Config => ({
-    workerUrl: "http://unused",
-    secret: "x".repeat(32),
-    logCodeMaxChars: 0,
-    workerTimeoutMs: 2000,
-    trustProxy: false,
-    now: Date.now,
-    ...over,
-  });
 
   test("a refused connection is retried on another worker; the code runs once", async () => {
     let hits = 0;
@@ -242,7 +269,7 @@ describe("Worker over a backend", () => {
   });
 
   test("works end to end through a real pool", async () => {
-    const pool = makePool({ workers: 2 });
+    const pool = makePoolWith({ workers: 2, transport: TRANSPORTS.at(-1) });
     await pool.start();
     const reply = await new Worker(config(), pool).types("t");
     assert.deepEqual(reply, { status: 200, body: "ok" });
@@ -265,7 +292,8 @@ describe("/healthz", () => {
 
 describe("supervisor config", () => {
   test("defaults suit the combined image", () => {
-    const c = supervisorFromEnv({});
+    const c = supervisorFromEnv({}, "linux");
+    assert.equal(c.transport, "unix-abstract");
     assert.equal(c.bin, "/workerd");
     assert.equal(c.configPath, "/worker/worker.capnp");
     assert.equal(c.cwd, "/worker");
@@ -277,6 +305,12 @@ describe("supervisor config", () => {
   test("WORKERD_ENV adds to the allowlist, and rejects things that are not names", () => {
     assert.deepEqual(supervisorFromEnv({ WORKERD_ENV: "API_KEY, JWT_SECRET" }).passEnv, ["JWT_SECRET", "SSL_CERT_FILE", "SSL_CERT_DIR", "API_KEY"]);
     assert.throws(() => supervisorFromEnv({ WORKERD_ENV: "A=b" }), /not a variable name/);
+  });
+  test("WORKERD_TRANSPORT: abstract sockets on Linux only, TCP when asked or elsewhere", () => {
+    assert.equal(supervisorFromEnv({}, "darwin").transport, "tcp");
+    assert.equal(supervisorFromEnv({ WORKERD_TRANSPORT: "tcp" }, "linux").transport, "tcp");
+    assert.throws(() => supervisorFromEnv({ WORKERD_TRANSPORT: "unix-abstract" }, "darwin"), /needs Linux/);
+    assert.throws(() => supervisorFromEnv({ WORKERD_TRANSPORT: "unix" }, "linux"), /WORKERD_TRANSPORT/);
   });
   test("counts must be positive integers", () => {
     assert.equal(supervisorFromEnv({ WORKERS: "4" }).workers, 4);

@@ -1,3 +1,4 @@
+import { type Dispatcher, fetch, type RequestInit } from "undici";
 import type { Config } from "./config.ts";
 
 export interface WorkerReply {
@@ -10,6 +11,8 @@ export interface WorkerReply {
 export interface Lease {
   /** Base URL of the worker, without a trailing slash. */
   readonly url: string;
+  /** What to send the request through, when the URL alone does not say how to reach the worker. */
+  readonly dispatcher?: Dispatcher;
   /** Gives the claim back. Safe to call more than once. */
   release(): void;
   /**
@@ -85,6 +88,7 @@ export class Worker {
           ...init,
           headers: { ...init.headers, authorization: `Bearer ${token}` },
           signal,
+          dispatcher: lease.dispatcher,
         });
         return { status: res.status, body: await res.text() };
       } catch (e) {

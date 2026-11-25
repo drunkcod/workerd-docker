@@ -47,6 +47,7 @@ const pool = new WorkerPool({
   // --experimental: the worker loader binding needs it, and it cannot go in the config.
   args: ["serve", "--experimental", sup.configPath],
   socket: sup.socket,
+  transport: sup.transport,
   cwd: sup.cwd,
   env: workerdEnv(process.env, sup.passEnv),
   log,
@@ -60,7 +61,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shu
 // Never leave workerd running if this process goes down some other way.
 process.on("exit", () => pool.killAll());
 
-log("starting", { workers: sup.workers, concurrency: sup.concurrency, workerd: sup.bin, config: sup.configPath, workerd_env: Object.keys(workerdEnv(process.env, sup.passEnv)) });
+log("starting", { workers: sup.workers, concurrency: sup.concurrency, transport: sup.transport, workerd: sup.bin, config: sup.configPath, workerd_env: Object.keys(workerdEnv(process.env, sup.passEnv)) });
 await pool.start();
 
 const app = createApp(config, {

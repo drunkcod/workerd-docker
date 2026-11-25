@@ -146,10 +146,15 @@ docker run --rm --init --memory=640m -e JWT_SECRET -e FRONTDOOR_SECRET -e WORKER
 
 How it works:
 
-- **Ports and readiness.** Each child runs `workerd serve --experimental --socket-addr=http=127.0.0.1:0
-  --control-fd=3 worker.capnp`. The OS picks a free loopback port and workerd reports it as one JSON
-  line on fd 3 (`{"event":"listen","socket":"http","port":N}`). That line is the readiness signal: a
-  child takes traffic only after it, and nothing is exposed outside the container.
+- **Sockets and readiness.** Each child runs `workerd serve --experimental --socket-addr=http=<address>
+  --control-fd=3 worker.capnp`, and workerd reports that it listens as one JSON line on fd 3
+  (`{"event":"listen","socket":"http","port":N}`). That line is the readiness signal: a child takes
+  traffic only after it. On Linux (so in the image) `<address>` is an **abstract unix socket**,
+  `unix-abstract:workerd-<pid>-<random>-<child>-<start>`: the children take no ports, leave nothing on
+  the filesystem, and skip the TCP stack. Elsewhere, or with `WORKERD_TRANSPORT=tcp`, it is
+  `127.0.0.1:0`, a free loopback port that the control line names. Either way nothing is exposed
+  outside the container, as long as it has its own network namespace: under `--network host`, the
+  host's processes can reach the abstract sockets just as they could reach loopback ports.
 - **Routing.** A call goes to the child with the fewest requests in flight, and waits in a queue
   (counted against `WORKER_TIMEOUT_MS`) when all are at `WORKER_CONCURRENCY`. The default of 1 is
   code-mode's own rule: submitted code shares workerd's thread, so a busy loop only hurts its own request.
@@ -183,6 +188,7 @@ whole container, not one child) plus the front door's own ~60 MiB: `--memory=640
 | `WORKERD_BIN` | `/workerd` | The workerd binary. |
 | `WORKERD_CONFIG` | `/worker/worker.capnp` | Its config; also the children's working directory. |
 | `WORKERD_SOCKET` | `http` | Name of the listening socket in that config. |
+| `WORKERD_TRANSPORT` | `unix-abstract` on Linux, else `tcp` | How the front door reaches the children. |
 | `SHUTDOWN_TIMEOUT_MS` | `10000` | How long to drain in-flight calls on SIGTERM. |
 
 `WORKER_URL` is ignored in this mode; everything else in Configuration applies. To run it

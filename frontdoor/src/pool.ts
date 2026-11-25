@@ -1,14 +1,23 @@
 // A pool of workerd child processes, supervised from inside the front door's own process so a
 // call to a worker is one loopback HTTP hop and nothing else.
 //
-// Each child is started with `--socket-addr <name>=127.0.0.1:0 --control-fd=3`: the OS picks a free
-// port and workerd reports it as one JSON line on fd 3 (`{"event":"listen","socket":"http","port":N}`).
-// That line is the readiness signal, so there is nothing to probe and no port to allocate.
+// Each child is started with `--socket-addr <name>=<address> --control-fd=3`, and workerd reports
+// that it listens as one JSON line on fd 3 (`{"event":"listen","socket":"http","port":N}`). That
+// line is the readiness signal, so there is nothing to probe. The address is either
+//   - unix-abstract:<unique name> (Linux): no port is taken from the container, nothing touches the
+//     filesystem, and a call skips the TCP stack. The control line says port 0.
+//   - 127.0.0.1:0: the OS picks a free port and the control line names it. Works everywhere.
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { connect as netConnect } from "node:net";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
+import { Agent } from "undici";
 import type { Logger } from "./log.ts";
 import type { Backend, Lease } from "./worker.ts";
+
+/** How the front door reaches a child. "unix-abstract" needs Linux. */
+export type Transport = "tcp" | "unix-abstract";
 
 export interface PoolOptions {
   /** Number of child processes. */
@@ -20,6 +29,8 @@ export interface PoolOptions {
   args: string[];
   /** The listening socket's name in the workerd config (`sockets = [(name = "http", ...)]`). */
   socket?: string;
+  /** Default "tcp". */
+  transport?: Transport;
   cwd?: string;
   /** The child's whole environment. Nothing else is inherited. */
   env: Record<string, string>;
@@ -43,6 +54,8 @@ interface Slot {
   state: State;
   child?: ChildProcess;
   url?: string;
+  /** The abstract socket name the current child was told to listen on (unix-abstract only). */
+  abstractName?: string;
   inFlight: number;
   /** Bumped on every (re)start so a lease from a previous child cannot touch the new one. */
   gen: number;
@@ -72,11 +85,35 @@ export class WorkerPool implements Backend {
   #cursor = 0;
   #stopping = false;
   #fatal = false;
+  readonly #transport: Transport;
+  /** unix-abstract only: one keep-alive agent for every child; a lease's hostname picks the socket. */
+  readonly #dispatcher?: Agent;
+  /** unix-abstract only: makes socket names unique to this pool, as the namespace is shared. */
+  readonly #namePrefix: string;
 
   constructor(options: PoolOptions) {
     if (!Number.isInteger(options.workers) || options.workers < 1) throw new Error("workers must be at least 1");
     if (!Number.isInteger(options.concurrency) || options.concurrency < 1) throw new Error("concurrency must be at least 1");
     this.#o = options;
+    this.#transport = options.transport ?? "tcp";
+    if (this.#transport === "unix-abstract" && process.platform !== "linux") {
+      throw new Error("the unix-abstract transport needs Linux");
+    }
+    this.#namePrefix = `workerd-${process.pid}-${randomBytes(4).toString("hex")}`;
+    if (this.#transport === "unix-abstract") {
+      // Lease URLs are http://<abstract name>/...; the hostname is only a key for this connector.
+      this.#dispatcher = new Agent({
+        connect: ({ hostname }, callback) => {
+          const socket = netConnect({ path: `\0${hostname}` });
+          const onError = (error: Error) => callback(error, null);
+          socket.once("error", onError);
+          socket.once("connect", () => {
+            socket.off("error", onError);
+            callback(null, socket);
+          });
+        },
+      });
+    }
     this.#slots = Array.from({ length: options.workers }, (_, id) => ({
       id, state: "down", inFlight: 0, gen: 0, shortLives: 0, startupFailures: 0,
     }));
@@ -125,6 +162,14 @@ export class WorkerPool implements Backend {
       if (w.signal && w.onAbort) w.signal.removeEventListener("abort", w.onAbort);
       w.reject(new Error("worker pool is shutting down"));
     }
+    try {
+      await this.#stopChildren(graceMs);
+    } finally {
+      await this.#dispatcher?.destroy().catch(() => {});
+    }
+  }
+
+  async #stopChildren(graceMs: number): Promise<void> {
     await Promise.all(this.#slots.map((slot) => {
       clearTimeout(slot.timer);
       clearTimeout(slot.startupTimer);
@@ -167,6 +212,7 @@ export class WorkerPool implements Backend {
     slot.inFlight++;
     return {
       url,
+      dispatcher: this.#dispatcher,
       release: () => {
         if (released) return;
         released = true;
@@ -202,8 +248,11 @@ export class WorkerPool implements Backend {
     slot.url = undefined;
     slot.inFlight = 0;
     slot.readyAt = undefined;
+    // A fresh name per start: a lingering predecessor can never be mistaken for this child.
+    slot.abstractName = this.#transport === "unix-abstract" ? `${this.#namePrefix}-${slot.id}-${slot.gen}` : undefined;
+    const address = slot.abstractName ? `unix-abstract:${slot.abstractName}` : "127.0.0.1:0";
 
-    const child = spawn(o.command, [...o.args, `--socket-addr=${socket}=127.0.0.1:0`, "--control-fd=3"], {
+    const child = spawn(o.command, [...o.args, `--socket-addr=${socket}=${address}`, "--control-fd=3"], {
       cwd: o.cwd,
       env: o.env,
       stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -220,7 +269,9 @@ export class WorkerPool implements Backend {
       createInterface({ input: control }).on("line", (line) => {
         let msg: { event?: string; socket?: string; port?: number };
         try { msg = JSON.parse(line); } catch { return; }
-        if (msg.event === "listen" && msg.socket === socket && Number.isInteger(msg.port)) this.#ready(slot, child, msg.port!);
+        if (msg.event !== "listen" || msg.socket !== socket || !Number.isInteger(msg.port)) return;
+        // Over TCP the port is the address; on a unix socket workerd reports 0.
+        if (slot.abstractName || msg.port! > 0) this.#ready(slot, child, msg.port!);
       });
     }
 
@@ -244,10 +295,10 @@ export class WorkerPool implements Backend {
     if (slot.child !== child || slot.state !== "starting") return;
     clearTimeout(slot.startupTimer);
     slot.state = "ready";
-    slot.url = `http://127.0.0.1:${port}`;
+    slot.url = slot.abstractName ? `http://${slot.abstractName}` : `http://127.0.0.1:${port}`;
     slot.readyAt = Date.now();
     slot.startupFailures = 0;
-    this.#o.log("workerd_ready", { worker: slot.id, pid: child.pid, port });
+    this.#o.log("workerd_ready", { worker: slot.id, pid: child.pid, address: slot.abstractName ? `unix-abstract:${slot.abstractName}` : `127.0.0.1:${port}` });
     this.#firstReady.resolve();
     this.#pump();
   }
