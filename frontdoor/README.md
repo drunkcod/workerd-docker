@@ -156,9 +156,12 @@ How it works:
   `127.0.0.1:0`, a free loopback port that the control line names. Either way nothing is exposed
   outside the container, as long as it has its own network namespace: under `--network host`, the
   host's processes can reach the abstract sockets just as they could reach loopback ports.
-- **Routing.** A call goes to the child with the fewest requests in flight, and waits in a queue
-  (counted against `WORKER_TIMEOUT_MS`) when all are at `WORKER_CONCURRENCY`. The default of 1 is
-  code-mode's own rule: submitted code shares workerd's thread, so a busy loop only hurts its own request.
+- **Routing.** The front door is a distributor: a child is available when it is healthy and has
+  finished its last call, and takes one call at a time. A call goes to the child that has been idle
+  longest; if none is idle it is held here (counted against `WORKER_TIMEOUT_MS`), oldest first, and
+  handed to the first child that becomes available, whether it just finished a call or just came up.
+  Nothing is ever queued behind a busy child. This is code-mode's own rule: submitted code shares
+  workerd's thread, so a busy loop only hurts its own request.
 - **Failures.** A child that dies is restarted with backoff (250 ms doubling to 10 s; a child that
   stays up 10 s starts over). A child that does not answer within `WORKER_TIMEOUT_MS` is killed and
   replaced, since it is probably stuck in a loop. A refused connection (the child died between
@@ -185,7 +188,6 @@ whole container, not one child) plus the front door's own ~60 MiB: `--memory=640
 | Variable | Default | |
 |---|---|---|
 | `WORKERS` | one per CPU | Number of workerd children. |
-| `WORKER_CONCURRENCY` | `1` | Requests in flight per child. |
 | `WORKERD_ENV` | none | Comma-separated extra variable names to pass to workerd. |
 | `WORKERD_BIN` | `/workerd` | The workerd binary. |
 | `WORKERD_CONFIG` | `/worker/worker.capnp` | Its config; also the children's working directory. |

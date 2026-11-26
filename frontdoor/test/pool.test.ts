@@ -25,7 +25,6 @@ const logs: { event: string; [k: string]: unknown }[] = [];
 function makePool(over: Partial<PoolOptions> = {}): WorkerPool {
   const pool = new WorkerPool({
     workers: 2,
-    concurrency: 1,
     command: process.execPath,
     args: [FAKE],
     env: {},
@@ -114,7 +113,7 @@ for (const transport of TRANSPORTS) describe(`WorkerPool over ${transport}`, () 
     lease.release();
   });
 
-  test("queues callers when every child is at its concurrency and serves them in order", async () => {
+  test("queues callers while every child is busy and serves them in order", async () => {
     const p = pool({ workers: 1 });
     await p.start();
     const first = await p.acquire();
@@ -129,18 +128,33 @@ for (const transport of TRANSPORTS) describe(`WorkerPool over ${transport}`, () 
     assert.deepEqual(order, ["second", "third"]);
   });
 
-  test("prefers the least busy child", async () => {
-    const p = pool({ concurrency: 4 });
+  test("hands a released child to the oldest waiter, and idle children out longest-idle first", async () => {
+    const p = pool({ workers: 2 });
     await p.start();
     await until(() => p.ready === 2);
     const a = await p.acquire();
     const b = await p.acquire();
-    assert.notEqual(a.url, b.url, "the second call goes to the idle child");
+    const waiting = p.acquire();
+    b.release();
+    assert.equal((await waiting).url, b.url, "the freed child goes straight to the waiter");
     a.release();
     const c = await p.acquire();
-    assert.equal(c.url, a.url, "and once one is free again it is the emptier one");
-    b.release();
+    assert.equal(c.url, a.url);
     c.release();
+  });
+
+  test("a child that dies while idle is skipped", async () => {
+    const p = pool({ workers: 2 });
+    await p.start();
+    await until(() => p.ready === 2);
+    const a = await p.acquire();
+    const b = await p.acquire();
+    a.release();
+    b.release();
+    a.broken("timeout"); // out of rotation while still queued as idle
+    const next = await p.acquire();
+    assert.equal(next.url, b.url);
+    next.release();
   });
 
   test("a queued caller gives up when its signal aborts", async () => {
@@ -302,8 +316,7 @@ describe("pool config", () => {
     const { workers, ...spec } = poolSpecFromEnv({}, "linux");
     assert.ok(workers >= 1);
     assert.deepEqual(spec, {
-      concurrency: 1,
-      command: "/workerd",
+        command: "/workerd",
       args: ["serve", "--experimental", "/worker/worker.capnp"],
       cwd: "/worker",
       env: {},
@@ -324,7 +337,6 @@ describe("pool config", () => {
   test("counts must be positive integers", () => {
     assert.equal(poolSpecFromEnv({ WORKERS: "4" }).workers, 4);
     assert.throws(() => poolSpecFromEnv({ WORKERS: "0" }), /WORKERS/);
-    assert.throws(() => poolSpecFromEnv({ WORKER_CONCURRENCY: "x" }), /WORKER_CONCURRENCY/);
   });
   test("workerdEnv hands over only listed variables that are set", () => {
     assert.deepEqual(workerdEnv({ JWT_SECRET: "j", PATH: "/bin" }, ["JWT_SECRET", "SSL_CERT_FILE"]), { JWT_SECRET: "j" });

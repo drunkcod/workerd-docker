@@ -40,7 +40,7 @@ WORKDIR /app
 ENV NODE_ENV=production \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EXPOSE 3000
-# WORKERS (default: one per CPU), WORKER_CONCURRENCY (default 1), PORT (default 3000). The
+# WORKERS (default: one per CPU), PORT (default 3000). The
 # workerd children listen on loopback only and get a minimal environment: see
 # frontdoor/README.md, "Combined image".
 CMD [ "combined.js" ]

@@ -20,7 +20,6 @@ export function poolSpecFromEnv(env: NodeJS.ProcessEnv = process.env, platform: 
   if (!isTransport(transport)) throw new Error(`WORKERD_TRANSPORT: ${JSON.stringify(transport)} is not "tcp" or "unix-abstract"`);
   return {
     workers: intFromEnv(env, "WORKERS", availableParallelism(), 1),
-    concurrency: intFromEnv(env, "WORKER_CONCURRENCY", 1, 1),
     command: env.WORKERD_BIN || "/workerd",
     // --experimental: the worker loader binding needs it, and it cannot go in the config.
     args: ["serve", "--experimental", config],

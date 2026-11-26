@@ -67,8 +67,6 @@ export const isTransport = (name: string): name is Transport => Object.hasOwn(li
 export interface PoolSpec {
   /** Number of children. */
   workers: number;
-  /** Calls in flight per child. 1 matches code-mode's "concurrency of 1" rule. */
-  concurrency: number;
   command: string;
   /** Arguments, before the `--socket-addr` and `--control-fd` flags the pool adds. */
   args: readonly string[];
@@ -110,8 +108,8 @@ export interface PoolOptions extends PoolSpec, Partial<PoolTuning> {
  * rotation it was taken from, so a lease outliving its child cannot touch the next one.
  */
 interface Rotation {
+  readonly slot: Slot;
   readonly url: string;
-  inFlight: number;
 }
 
 /** How a child ended: it exited, or it could not be started at all. */
@@ -140,16 +138,16 @@ export class WorkerPool implements Backend {
   readonly #o: PoolOptions & PoolTuning;
   readonly #link: Link;
   readonly #slots: Slot[];
+  /** Callers waiting for a child, oldest first. Non-empty only while `#idle` is empty. */
   readonly #waiters: PromiseWithResolvers<Lease>[] = [];
+  /** Children that are healthy and not serving a call, longest idle first. */
+  readonly #idle: Rotation[] = [];
   readonly #firstReady = Promise.withResolvers<void>();
-  #cursor = 0;
   #stopping = false;
   #fatal = false;
 
   constructor(options: PoolOptions) {
-    for (const key of ["workers", "concurrency"] as const) {
-      if (!Number.isInteger(options[key]) || options[key] < 1) throw new Error(`${key} must be at least 1`);
-    }
+    if (!Number.isInteger(options.workers) || options.workers < 1) throw new Error("workers must be at least 1");
     this.#o = { ...DEFAULT_TUNING, ...options };
     this.#link = links[options.transport]();
     this.#slots = Array.from({ length: options.workers }, (_, id) => ({ id, shortLives: 0, startupFailures: 0 }));
@@ -170,8 +168,8 @@ export class WorkerPool implements Backend {
   async acquire(signal?: AbortSignal): Promise<Lease> {
     if (this.#stopping) throw shuttingDown();
     signal?.throwIfAborted();
-    const lease = this.#take();
-    if (lease) return lease;
+    const rotation = this.#nextIdle();
+    if (rotation) return this.#lease(rotation);
     const waiter = Promise.withResolvers<Lease>();
     const abort = () => {
       const i = this.#waiters.indexOf(waiter);
@@ -200,41 +198,44 @@ export class WorkerPool implements Backend {
     for (const slot of this.#slots) slot.child?.kill("SIGKILL");
   }
 
-  // ---- leases ----
+  // ---- distribution ----
+  //
+  // A child serves one call at a time, so it is either idle or busy. Idle children wait in `#idle`;
+  // a caller takes the one idle longest, or waits in `#waiters` until a child becomes idle: when it
+  // reports ready, or when its call is released. A call is never queued behind a busy child.
 
-  /** A lease on the least busy child with room, scanning from a rotating start to spread ties. */
-  #take(): Lease | undefined {
-    const n = this.#slots.length;
-    let best: { slot: Slot; rotation: Rotation } | undefined;
-    for (let k = 0; k < n; k++) {
-      const slot = this.#slots[(this.#cursor + k) % n]!;
-      const rotation = slot.rotation;
-      if (!rotation || rotation.inFlight >= this.#o.concurrency) continue;
-      if (!best || rotation.inFlight < best.rotation.inFlight) best = { slot, rotation };
+  /** The child idle longest, skipping any that left rotation while idle. */
+  #nextIdle(): Rotation | undefined {
+    for (let rotation; (rotation = this.#idle.shift()); ) {
+      if (rotation.slot.rotation === rotation) return rotation;
     }
-    if (!best) return undefined;
-    const { slot, rotation } = best;
-    this.#cursor = (slot.id + 1) % n;
-    rotation.inFlight++;
+    return undefined;
+  }
+
+  /** A child is free: it serves the oldest waiting caller, or else joins the idle queue. */
+  #offer(rotation: Rotation): void {
+    if (rotation.slot.rotation !== rotation) return;
+    const waiter = this.#waiters.shift();
+    if (waiter) waiter.resolve(this.#lease(rotation));
+    else this.#idle.push(rotation);
+  }
+
+  /** The claim on a busy child. Releasing it makes the child available again, if it is still healthy. */
+  #lease(rotation: Rotation): Lease {
+    const { slot, url } = rotation;
     let released = false;
     return {
-      url: rotation.url,
+      url,
       ...(this.#link.dispatcher && { dispatcher: this.#link.dispatcher }),
       release: () => {
         if (released) return;
         released = true;
-        rotation.inFlight--;
-        this.#pump();
+        this.#offer(rotation);
       },
       broken: (fault) => {
         if (slot.rotation === rotation) this.#recycle(slot, fault);
       },
     };
-  }
-
-  /** Hands free children to queued callers, oldest first. */
-  #pump(): void {
-    for (let lease; this.#waiters.length > 0 && (lease = this.#take()); ) this.#waiters.shift()!.resolve(lease);
   }
 
   // ---- children ----
@@ -273,12 +274,13 @@ export class WorkerPool implements Backend {
   #ready(slot: Slot, child: ChildProcess, url: string): void {
     if (slot.child !== child || slot.readyAt !== undefined) return;
     clearTimeout(slot.startupTimer);
-    slot.rotation = { url, inFlight: 0 };
+    const rotation: Rotation = { slot, url };
+    slot.rotation = rotation;
     slot.readyAt = Date.now();
     slot.startupFailures = 0;
     this.#o.log("workerd_ready", { worker: slot.id, pid: child.pid, url });
     this.#firstReady.resolve();
-    this.#pump();
+    this.#offer(rotation);
   }
 
   #gone(slot: Slot, child: ChildProcess, how: Exit): void {
