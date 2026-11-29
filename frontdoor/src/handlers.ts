@@ -49,9 +49,11 @@ export class ToolHandlers {
     this.#sub = unverifiedSub(scope.token);
   }
 
-  /** The worker's instructions for writing modules. */
-  async getInstructions() {
-    return this.#reply(await this.#viaWorker("instructions", (w, t) => w.instructions(t)));
+  /** The worker's instructions for writing modules (markdown, or the error text when `isError`). */
+  async instructionsText(): Promise<{ text: string; isError: boolean }> {
+    const { reply, failure } = await this.#viaWorker("instructions", (w, t) => w.instructions(t));
+    if (failure) return { text: failure.content[0].text, isError: true };
+    return { text: reply!.body, isError: reply!.status !== 200 };
   }
 
   /** The TypeScript declarations for `tools` and the response shapes. */

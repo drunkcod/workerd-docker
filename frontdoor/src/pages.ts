@@ -64,8 +64,9 @@ export function indexPage(o: { mcpUrl: string }): string {
   return layout(
     "code-mode front door",
     `<h1>code-mode front door</h1>
-<p>An MCP server (Streamable HTTP, stateless) in front of a code-mode worker. It exposes three tools:
-<code>get_instructions</code>, <code>get_types</code> and <code>exec</code>.</p>
+<p>An MCP server (Streamable HTTP, stateless) in front of a code-mode worker. It exposes two tools,
+<code>get_types</code> and <code>exec</code>, and the worker's instructions as the
+<code>code-mode</code> skill (<code>skill://code-mode/SKILL.md</code>).</p>
 <p>MCP endpoint: <code class="dest">${esc(o.mcpUrl)}</code></p>
 <ul>
   <li>Clients that support OAuth: add the endpoint; a page will ask you to paste a minted token.</li>

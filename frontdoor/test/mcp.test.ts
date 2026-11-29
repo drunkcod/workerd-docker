@@ -13,7 +13,7 @@ describe("MCP 2026-07-28", () => {
   test("tools/list and tools/call work with the per-request protocol envelope, no handshake", async () => {
     const list = await rpcModern(h, mint(), "tools/list");
     assert.equal(list.res.status, 200);
-    assert.deepEqual(list.json.result.tools.map((t: { name: string }) => t.name).sort(), ["exec", "get_instructions", "get_types"]);
+    assert.deepEqual(list.json.result.tools.map((t: { name: string }) => t.name).sort(), ["exec", "get_types"]);
     const run = await rpcModern(h, mint(), "tools/call", { name: "exec", arguments: { code: "export function run() {}" } });
     assert.equal(run.res.status, 200);
     assert.equal(run.json.result.isError, undefined);
@@ -51,7 +51,7 @@ describe("protocol", () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("mcp-session-id"), null);
     assert.equal(json.result.serverInfo.name, "code-mode-frontdoor");
-    assert.match(json.result.instructions, /get_instructions/);
+    assert.match(json.result.instructions, /skill:\/\/code-mode\/SKILL\.md/);
   });
   test("a notification gets 202", async () => {
     const res = await h.fetch("/mcp", {
@@ -87,15 +87,12 @@ describe("protocol", () => {
 });
 
 describe("tools", () => {
-  test("get_instructions and get_types pass the token to the worker", async () => {
+  test("get_types passes the token to the worker", async () => {
     const token = mint("dana");
     h.worker.seen.length = 0;
-    const a = await call(token, "get_instructions");
-    assert.equal(a.json.result.content[0].text, "# instructions\n");
     const b = await call(token, "get_types");
     assert.match(b.json.result.content[0].text, /class Tools/);
     assert.deepEqual(h.worker.seen.filter((s) => s.path !== "/code/config").map((s) => [s.path, s.auth]), [
-      ["/code/instructions", `Bearer ${token}`],
       ["/code/types", `Bearer ${token}`],
     ]);
   });
@@ -297,5 +294,32 @@ describe("limits from the worker (GET /code/config)", () => {
       assert.equal(r.json.result.isError, true);
       assert.equal(posts(lh.worker).length, 0);
     } finally { await lh.close(); }
+  });
+});
+
+describe("skills", () => {
+  test("skills/list advertises the code-mode skill without touching the worker", async () => {
+    const token = mint();
+    h.worker.seen.length = 0;
+    const { res, json } = await rpcModern(h, token, "skills/list");
+    assert.equal(res.status, 200);
+    assert.deepEqual(json.result.skills.map((k: { uri: string }) => k.uri), ["skill://code-mode/SKILL.md"]);
+    assert.equal(json.result.skills[0].frontmatter.name, "code-mode");
+    assert.deepEqual(h.worker.seen.filter((x) => x.path !== "/code/config"), []);
+  });
+  test("reading SKILL.md returns the worker's instructions under frontmatter, fetched with the caller's token", async () => {
+    const token = mint("dana");
+    h.worker.seen.length = 0;
+    const { res, json } = await rpcModern(h, token, "resources/read", { uri: "skill://code-mode/SKILL.md" });
+    assert.equal(res.status, 200);
+    const text: string = json.result.contents[0].text;
+    assert.match(text, /^---\nname: "code-mode"\ndescription: ".+"\n---\n\n# instructions\n$/s);
+    assert.deepEqual(h.worker.seen.filter((x) => x.path !== "/code/config").map((x) => [x.path, x.auth]), [
+      ["/code/instructions", `Bearer ${token}`],
+    ]);
+  });
+  test("a token the worker rejects is an HTTP 401 on a skill read too", async () => {
+    const { res } = await rpcModern(h, mint("x", 3600, "wrong-secret"), "resources/read", { uri: "skill://code-mode/SKILL.md" });
+    assert.equal(res.status, 401);
   });
 });

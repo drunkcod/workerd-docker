@@ -15,9 +15,18 @@ MCP client ──► frontdoor ──► code-mode worker
 
 | MCP tool | Worker endpoint |
 |---|---|
-| `get_instructions` | `GET /code/instructions` |
 | `get_types` | `GET /code/types` |
 | `exec` `{ code }` | `POST /code` (the code as the body) |
+
+| MCP skill | Worker endpoint |
+|---|---|
+| `code-mode` (`skill://code-mode/SKILL.md`) | `GET /code/instructions`, with `name`/`description` frontmatter added |
+
+The instructions are a [skill](https://github.com/modelcontextprotocol/ext-skills) (the SDK's
+`io.modelcontextprotocol/skills` extension) rather than a tool: `skills/list` advertises
+it and `resources/read` returns the worker's markdown, fetched per read with the caller's
+token. Clients that do not speak the skills extension can still read it as the resource
+`skill://code-mode/SKILL.md`; the server's `instructions` string points there.
 
 The caller's bearer token is passed to the worker on every call. The worker is the
 only thing that validates it. A worker `401` becomes an HTTP `401` on `/mcp`, so the
@@ -204,7 +213,7 @@ package works) and run `node dist/combined.js`.
 |---|---|
 | `src/app.ts` | Routes and CORS. |
 | `src/mcp.ts` | The MCP endpoint: tool registration (names, descriptions, schemas), body cap, auth and limits checks. |
-| `src/handlers.ts` | What the tools do: `get_instructions`, `get_types`, `exec` (code logging, limit check, worker calls). |
+| `src/handlers.ts` | What the tools do: `get_types`, `exec` (and the instructions text behind the `code-mode` skill) (code logging, limit check, worker calls). |
 | `src/oauth.ts`, `src/pages.ts` | Discovery, registration, the authorize page, the token endpoint. |
 | `src/seal.ts` | Sealed (encrypted, expiring) values that make it stateless. |
 | `src/worker.ts`, `src/limits.ts` | Client for the worker (over a fixed URL or a pool), and the cached read of its limits. |

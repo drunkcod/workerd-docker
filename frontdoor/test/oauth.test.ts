@@ -107,7 +107,7 @@ describe("authorize + token", () => {
 
     const list = await rpc(h, t.access_token, "tools/list");
     assert.equal(list.res.status, 200);
-    assert.deepEqual(list.json.result.tools.map((x: any) => x.name).sort(), ["exec", "get_instructions", "get_types"]);
+    assert.deepEqual(list.json.result.tools.map((x: any) => x.name).sort(), ["exec", "get_types"]);
   });
 
   test("a token the worker rejects re-shows the page and issues no code", async () => {

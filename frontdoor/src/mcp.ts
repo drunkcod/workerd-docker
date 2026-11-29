@@ -2,12 +2,14 @@
 // MCP 2026-07-28 (no sessions, no handshake) and, by the handler's default, 2025-era
 // clients statelessly too. Every request gets a fresh server from the factory, and
 // the caller's bearer token is passed to the worker on every tool call.
+import { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { type AuthInfo, createMcpHandler, type McpRequestContext, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type CallerInfo, type RequestScope, ToolHandlers } from "./handlers.ts";
 import type { LimitsCache } from "./limits.ts";
 import { type Logger, unverifiedSub } from "./log.ts";
+import { codeModeSkills } from "./skill.ts";
 import type { Worker } from "./worker.ts";
 
 // The largest JSON-RPC body we read is derived from the worker's own submission
@@ -19,7 +21,7 @@ const ENVELOPE_BYTES = 64 * 1024;
 const FALLBACK_MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 const INSTRUCTIONS =
-  "Front door to a code-mode worker. Call get_instructions and get_types first, then use " +
+  "Front door to a code-mode worker. Read the `code-mode` skill (skill://code-mode/SKILL.md) and call get_types first, then use " +
   "exec with the code of ONE ES module exporting `run(tools)`. exec is the only way " +
   "to call the worker's tools.";
 
@@ -48,17 +50,6 @@ function buildServer(deps: McpDeps, ctx: McpRequestContext) {
   const server = new McpServer({ name: "code-mode-frontdoor", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
-    "get_instructions",
-    {
-      title: "Get code-mode instructions",
-      description:
-        "Returns the worker's instructions for writing code-mode modules (markdown). Read this before using exec.",
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
-    () => handlers.getInstructions(),
-  );
-
-  server.registerTool(
     "get_types",
     {
       title: "Get tool type definitions",
@@ -77,13 +68,14 @@ function buildServer(deps: McpDeps, ctx: McpRequestContext) {
         "Runs JavaScript in the code-mode sandbox. `code` is the full text of ONE self-contained ES module " +
         "that exports `function run(tools)`; whatever run returns comes back as JSON: {\"result\": ...} on " +
         "success, or {\"error\", \"stack\"?, \"details\"?} with isError set on failure. This is the only way to " +
-        "call the tools. Use get_instructions and get_types first.",
+        "call the tools. Read the code-mode skill and call get_types first.",
       inputSchema: z.object({ code: z.string().min(1).describe("Code of the ES module exporting run(tools).") }),
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
     (args) => handlers.exec(args),
   );
 
+  new SkillsExtension({ source: codeModeSkills(handlers) }).attach(server);
   return server;
 }
 

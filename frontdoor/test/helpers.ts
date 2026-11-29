@@ -154,7 +154,8 @@ export async function rpcModern(h: Harness, token: string | null, method: string
       accept: "application/json, text/event-stream",
       "mcp-protocol-version": MODERN,
       "mcp-method": method,
-      ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
+      // Mcp-Name mirrors params.name (tools/call, prompts/get) or params.uri (resources/read).
+      ...(typeof (params.name ?? params.uri) === "string" ? { "mcp-name": (params.name ?? params.uri) as string } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({
