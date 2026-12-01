@@ -6,7 +6,7 @@
 # The base is published as drunkcod/workerd (see ../build.sh). The pinned
 # release below must match WORKERD_VERSION (`npm test` checks); override with
 #   --build-arg WORKERD_VERSION=v...   or   --build-arg BASE_IMAGE=<image>
-ARG WORKERD_VERSION=v1.20261106.1
+ARG WORKERD_VERSION=v1.20261129.1
 ARG BASE_IMAGE=drunkcod/workerd:${WORKERD_VERSION}
 
 # ---- build: typecheck, emit the agent types, bundle dist/worker.js ----
